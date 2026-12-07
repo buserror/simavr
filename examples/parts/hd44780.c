@@ -307,18 +307,9 @@ hd44780_process_read(
 {
 	uint32_t delay = 0; // uS
 	int four = !hd44780_get_flag(b, HD44780_FLAG_D_L);
-	int comp = four && hd44780_get_private_flag(b, HD44780_PRIV_FLAG_LOWNIBBLE);
-	int done = 0;	// has something on the datapin we want
+	int lownibble = hd44780_get_private_flag(b, HD44780_PRIV_FLAG_LOWNIBBLE);
 
-	if (comp) {
-		// ready the 4 final bits on the 'actual' lcd pins
-		b->readpins <<= 4;
-		done++;
-		b->private_flags ^= (1 << HD44780_PRIV_FLAG_LOWNIBBLE);
-	}
-
-	if (!done) { // new read
-
+	if (!(four && lownibble)) { // new read
 		if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_RS)) {	// read data
 			delay = 37;
 			b->readpins = b->vram[b->cursor];
@@ -329,21 +320,24 @@ hd44780_process_read(
 			delay = 0;	// no raising busy when reading busy !
 
 			// low bits are the current cursor
-			b->readpins = b->cursor < 0x80 ? b->cursor : b->cursor-0x80;
+			b->readpins = b->cursor < 0x80 ? b->cursor : b->cursor - 0x80;
 			int busy = hd44780_get_private_flag(b, HD44780_PRIV_FLAG_BUSY);
 			b->readpins |= busy ? 0x80 : 0;
 		}
 		avr_raise_irq(b->irq + IRQ_HD44780_DATA_OUT, b->readpins);
-
-		done++;
-		if (four)
-			b->private_flags |= (1 << HD44780_PRIV_FLAG_LOWNIBBLE); // for next read
 	}
 
 	// now send the prepared output pins to send as IRQs
-	if (done) {
-		avr_raise_irq(b->irq + IRQ_HD44780_ALL, b->readpins >> 4);
-		for (int i = four ? 4 : 0; i < 8; i++)
+	if (four) {
+		hd44780_set_private_flag(b, HD44780_PRIV_FLAG_LOWNIBBLE, !lownibble);
+		int startbit = lownibble ? 0 : 4;
+		int data = (b->readpins >> startbit) & 0xf;
+		avr_raise_irq(b->irq + IRQ_HD44780_ALL, data);
+		for (int i = 0; i < 4; i++)
+			avr_raise_irq(b->irq + IRQ_HD44780_D4 + i, (data >> i) & 1);
+	} else {
+		avr_raise_irq(b->irq + IRQ_HD44780_ALL, (b->readpins >> 4) & 0xf);
+		for (int i = 0; i < 8; i++)
 			avr_raise_irq(b->irq + IRQ_HD44780_D0 + i, (b->readpins >> i) & 1);
 	}
 	return delay;
@@ -465,19 +459,21 @@ hd44780_pin_changed_hook(
 				avr_cycle_timer_cancel(b->avr, _hd44780_process_e_rising, b);
 				_hd44780_handle_e_rising(b);
 			}
+			// Update data and control lines before E (callers must hold
+			// data valid across the E falling edge per datasheet tH).
 			for (int i = 0; i < 4; i++)
 				hd44780_pin_changed_hook(b->irq + IRQ_HD44780_D4 + i,
-						((value >> i) & 1), param);
-			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_RS, (value >> 4), param);
-			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_E, (value >> 5), param);
-			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_RW, (value >> 6), param);
+						(value >> i) & 1, param);
+			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_RS, (value >> 4) & 1, param);
+			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_RW, (value >> 6) & 1, param);
+			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_E, (value >> 5) & 1, param);
 			return; // job already done!
 		case IRQ_HD44780_D0 ... IRQ_HD44780_D7:
 			// keep tracking these while driving a read back, the
 			// filtered ioport IRQs swallow same-level writes later
 			break;
 	}
-	b->pinstate = (b->pinstate & ~(1 << irq->irq)) | (value << irq->irq);
+	b->pinstate = (b->pinstate & ~(1 << irq->irq)) | ((value & 1) << irq->irq);
 	int eo = old & (1 << IRQ_HD44780_E);
 	int e = b->pinstate & (1 << IRQ_HD44780_E);
 	if (!eo && e) {

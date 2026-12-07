@@ -2,8 +2,8 @@
 	test_hd44780_timing.c
 
 	Unit tests for HD44780 E-edge bus timing, RS/RW latching, deferred
-	E-rising timer ordering, timer-driven BUSY persistence, and
-	avr_reset() handling.
+	E-rising timer ordering, timer-driven BUSY persistence, avr_reset()
+	handling, IRQ_HD44780_ALL bit-masking, and 4-bit/8-bit read-back.
 
  	This file is part of simavr.
 
@@ -34,6 +34,7 @@ struct lcd_env {
 	avr_cycle_count_t busy_wait;
 	uint32_t last_data_out;
 	uint32_t last_busy_irq;
+	uint32_t all_irq_state[2]; /* [0] = count, [1] = last value */
 	uint8_t driven_d0_d7;
 };
 
@@ -75,6 +76,14 @@ record_irq_cb(struct avr_irq_t *irq, uint32_t value, void *param)
 }
 
 static void
+count_and_record_irq_cb(struct avr_irq_t *irq, uint32_t value, void *param)
+{
+	uint32_t *state = param;
+	state[0]++;
+	state[1] = value;
+}
+
+static void
 record_data_pin_cb(struct avr_irq_t *irq, uint32_t value, void *param)
 {
 	uint8_t *pins = param;
@@ -98,12 +107,16 @@ setup_lcd(struct lcd_env *env, int eight_bit)
 	env->busy_wait = avr_usec_to_cycles(env->avr, 50);
 	env->last_data_out = 0;
 	env->last_busy_irq = 0;
+	env->all_irq_state[0] = 0;
+	env->all_irq_state[1] = 0;
 	env->driven_d0_d7 = 0;
 
 	avr_irq_register_notify(env->lcd.irq + IRQ_HD44780_DATA_OUT,
 			record_irq_cb, &env->last_data_out);
 	avr_irq_register_notify(env->lcd.irq + IRQ_HD44780_BUSY,
 			record_irq_cb, &env->last_busy_irq);
+	avr_irq_register_notify(env->lcd.irq + IRQ_HD44780_ALL,
+			count_and_record_irq_cb, env->all_irq_state);
 	for (int i = 0; i < 8; i++)
 		avr_irq_register_notify(env->lcd.irq + IRQ_HD44780_D0 + i,
 				record_data_pin_cb, &env->driven_d0_d7);
@@ -453,6 +466,122 @@ test_avr_reset_mid_busy(void)
 	teardown_lcd(&env);
 }
 
+/* Multi-bit values on IRQ_HD44780_ALL and single pin IRQs must not spill into
+ * adjacent bits of pinstate (e.g. bit 7 or RW/RS spilling into E or D0..D3). */
+static void
+test_pin_bitmasking(void)
+{
+	struct lcd_env env;
+	setup_lcd(&env, 0);
+
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_ALL, 0xDF);
+	uint16_t want_no_e = (1 << IRQ_HD44780_RS) | (1 << IRQ_HD44780_RW) |
+			(0xF << IRQ_HD44780_D4);
+	if (env.lcd.pinstate != want_no_e)
+		fail("IRQ_HD44780_ALL(0xDF): pinstate=0x%04x, want 0x%04x",
+		     env.lcd.pinstate, want_no_e);
+
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_ALL, 0x00);
+	if (env.lcd.pinstate != 0)
+		fail("IRQ_HD44780_ALL(0x00): pinstate=0x%04x, want 0x0000",
+		     env.lcd.pinstate);
+
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_RS, 0xFF);
+	if (env.lcd.pinstate != (1 << IRQ_HD44780_RS))
+		fail("IRQ_HD44780_RS(0xFF): pinstate=0x%04x, want 0x%04x",
+		     env.lcd.pinstate, (1 << IRQ_HD44780_RS));
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_RS, 0xFE);
+	if (env.lcd.pinstate != 0)
+		fail("IRQ_HD44780_RS(0xFE): pinstate=0x%04x, want 0x0000",
+		     env.lcd.pinstate);
+
+	teardown_lcd(&env);
+}
+
+/* 4-bit DDRAM read via IRQ_HD44780_ALL must drive high and low nibbles on both
+ * D4..D7 and IRQ_HD44780_ALL without mutating readpins or clobbering RS/RW/E. */
+static void
+test_4bit_read_preserves_readpins(void)
+{
+	struct lcd_env env;
+	setup_lcd(&env, 1);
+
+	write_byte8(&env, 'Z');
+
+	/* Switch to 4-bit mode */
+	drive_bus8(&env.lcd, 0, 0, 0x20);
+	strobe_e(env.avr, &env.lcd, 2, env.busy_wait);
+
+	/* Set DDRAM addr 0 in 4-bit mode (0x8, 0x0) via IRQ_HD44780_ALL */
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_ALL, 0x28);
+	advance_cycles(env.avr, 2);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_ALL, 0x08);
+	advance_cycles(env.avr, 2);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_ALL, 0x20);
+	advance_cycles(env.avr, 2);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_ALL, 0x00);
+	advance_cycles(env.avr, env.busy_wait);
+
+	uint16_t ctrl_mask = (1 << IRQ_HD44780_RS) | (1 << IRQ_HD44780_RW) |
+			(1 << IRQ_HD44780_E);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_ALL, 0x70); /* RW=1, E=1, RS=1 */
+	advance_cycles(env.avr, 2);
+	uint32_t d4_d7 = (env.lcd.pinstate >> IRQ_HD44780_D4) & 0xF;
+	if (d4_d7 != 0x5 || env.all_irq_state[1] != 0x5)
+		fail("4-bit read high nibble: d4_d7=0x%x all=0x%x, want 0x5",
+		     d4_d7, env.all_irq_state[1]);
+	if ((env.lcd.pinstate & ctrl_mask) != ctrl_mask)
+		fail("4-bit read high nibble clobbered control pins: 0x%04x",
+		     env.lcd.pinstate);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_ALL, 0x50); /* RW=1, E=0, RS=1 */
+	advance_cycles(env.avr, 2);
+
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_ALL, 0x70); /* RW=1, E=1, RS=1 */
+	advance_cycles(env.avr, 2);
+	d4_d7 = (env.lcd.pinstate >> IRQ_HD44780_D4) & 0xF;
+	if (d4_d7 != 0xA || env.all_irq_state[1] != 0xA)
+		fail("4-bit read low nibble: d4_d7=0x%x all=0x%x, want 0xA",
+		     d4_d7, env.all_irq_state[1]);
+	if ((env.lcd.pinstate & ctrl_mask) != ctrl_mask)
+		fail("4-bit read low nibble clobbered control pins: 0x%04x",
+		     env.lcd.pinstate);
+	if (env.lcd.readpins != 'Z')
+		fail("4-bit read mutated readpins: got 0x%02x, want 'Z'",
+		     env.lcd.readpins);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_ALL, 0x50);
+
+	teardown_lcd(&env);
+}
+
+/* 8-bit DDRAM read must drive all 8 data pins and preserve IRQ_HD44780_ALL
+ * high-nibble output. */
+static void
+test_8bit_read_drives_all_and_data_pins(void)
+{
+	struct lcd_env env;
+	setup_lcd(&env, 1);
+
+	write_byte8(&env, 'Z');
+	set_ddram_addr(&env, 0);
+
+	uint32_t all_before = env.all_irq_state[0];
+	drive_bus8(&env.lcd, 1, 1, 0x00);
+	env.driven_d0_d7 = 0;
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 1);
+	advance_cycles(env.avr, 2);
+	if (env.last_data_out != 'Z' || env.lcd.readpins != 'Z' ||
+			env.driven_d0_d7 != 'Z')
+		fail("8-bit DDRAM read mismatch: data_out=0x%02x readpins=0x%02x pins=0x%02x",
+		     env.last_data_out, env.lcd.readpins, env.driven_d0_d7);
+	if (env.all_irq_state[0] == all_before ||
+			env.all_irq_state[1] != ('Z' >> 4))
+		fail("8-bit read IRQ_HD44780_ALL mismatch: count=%u->%u val=0x%x",
+		     all_before, env.all_irq_state[0], env.all_irq_state[1]);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 0);
+
+	teardown_lcd(&env);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -467,6 +596,9 @@ main(int argc, char **argv)
 	test_avr_reset_with_pending_e_rising();
 	test_8bit_busy_persistence_and_deadline();
 	test_avr_reset_mid_busy();
+	test_pin_bitmasking();
+	test_4bit_read_preserves_readpins();
+	test_8bit_read_drives_all_and_data_pins();
 
 	tests_success();
 	return 0;
