@@ -3,21 +3,31 @@ UNAME := ${shell uname}
 
 ifeq (${UNAME}, Darwin)
 LDFLAGS 	+= -framework GLUT -framework OpenGL
-else
-ifeq  (${UNAME}, Linux)
-CPPFLAGS	+= ${shell pkg-config --cflags glu}
-LDFLAGS 	+= ${shell pkg-config --libs glu} -lglut -lGL -lGLU
-else
-ifeq (${shell uname -o}, Msys)
+else ifeq (${shell uname -o 2>/dev/null}, Msys)
 LDFLAGS 	+= -mwindows -lopengl32 -lfreeglut
-else
-CPPFLAGS	+= ${shell pkg-config --cflags glu}
-LDFLAGS 	+= ${shell pkg-config --libs glu} -lglut -lGL -lGLU
-endif
-endif
-endif
+else # !Darwin && !Msys
+ifeq (${shell command -v pkg-config},)
+GLUT_CFLAGS	:=
+GLUT_LIBS	:= -lglut
+OPENGL_CFLAGS	:=
+OPENGL_LIBS	:= -lGLU -lGL
+else # pkg-config available
+GLUT_PKG	:= ${shell for p in glut freeglut; do pkg-config --exists $$p && echo $$p && break; done}
+ifeq (${GLUT_PKG},)
+GLUT_CFLAGS	:=
+GLUT_LIBS	:= -lglut
+else # GLUT_PKG found
+GLUT_CFLAGS	:= ${shell pkg-config --cflags ${GLUT_PKG}}
+GLUT_LIBS	:= ${shell pkg-config --libs ${GLUT_PKG}}
+endif # GLUT_PKG
+OPENGL_CFLAGS	:= ${shell pkg-config --cflags glu gl}
+OPENGL_LIBS	:= ${shell pkg-config --libs glu gl}
+endif # pkg-config
+CPPFLAGS	+= ${GLUT_CFLAGS} ${OPENGL_CFLAGS}
+LDFLAGS 	+= ${GLUT_LIBS} ${OPENGL_LIBS}
+endif # OS
 
 ifeq  (${UNAME}, FreeBSD)
 CPPFLAGS	+= -DNO_ALLOCA=1
 CPPFLAGS	+= -I/usr/local/include
-endif
+endif # FreeBSD
