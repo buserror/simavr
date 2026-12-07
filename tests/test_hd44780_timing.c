@@ -2,7 +2,8 @@
 	test_hd44780_timing.c
 
 	Unit tests for HD44780 E-edge bus timing, RS/RW latching, deferred
-	E-rising timer ordering, and avr_reset() resynchronization.
+	E-rising timer ordering, timer-driven BUSY persistence, and
+	avr_reset() handling.
 
  	This file is part of simavr.
 
@@ -32,6 +33,7 @@ struct lcd_env {
 	hd44780_t lcd;
 	avr_cycle_count_t busy_wait;
 	uint32_t last_data_out;
+	uint32_t last_busy_irq;
 	uint8_t driven_d0_d7;
 };
 
@@ -95,10 +97,13 @@ setup_lcd(struct lcd_env *env, int eight_bit)
 	hd44780_init(env->avr, &env->lcd, 16, 2);
 	env->busy_wait = avr_usec_to_cycles(env->avr, 50);
 	env->last_data_out = 0;
+	env->last_busy_irq = 0;
 	env->driven_d0_d7 = 0;
 
 	avr_irq_register_notify(env->lcd.irq + IRQ_HD44780_DATA_OUT,
 			record_irq_cb, &env->last_data_out);
+	avr_irq_register_notify(env->lcd.irq + IRQ_HD44780_BUSY,
+			record_irq_cb, &env->last_busy_irq);
 	for (int i = 0; i < 8; i++)
 		avr_irq_register_notify(env->lcd.irq + IRQ_HD44780_D0 + i,
 				record_data_pin_cb, &env->driven_d0_d7);
@@ -351,6 +356,103 @@ test_avr_reset_with_pending_e_rising(void)
 	teardown_lcd(&env);
 }
 
+/* Busy flag must persist across multiple 8-bit status reads until the 37 us
+ * deadline elapses, staying asserted 1 cycle before and clearing right at it. */
+static void
+test_8bit_busy_persistence_and_deadline(void)
+{
+	struct lcd_env env;
+	setup_lcd(&env, 1);
+
+	drive_bus8(&env.lcd, 1, 0, 'Z');
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 1);
+	advance_cycles(env.avr, 1);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 0);
+	avr_cycle_count_t write_cycle = env.avr->cycle;
+	if (env.lcd.vram[0] != 'Z')
+		fail("8-bit write mismatch: got 0x%02x, want 'Z'",
+		     env.lcd.vram[0]);
+	if (!hd44780_get_private_flag(&env.lcd, HD44780_PRIV_FLAG_BUSY) ||
+			!env.last_busy_irq)
+		fail("expected BUSY=1 right after data write");
+
+	avr_cycle_count_t busy_cycles = avr_usec_to_cycles(env.avr, 37);
+	for (int poll = 0; poll < 2; poll++) {
+		drive_bus8(&env.lcd, 0, 1, 0x00);
+		avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 1);
+		advance_cycles(env.avr, 1);
+		if (!(env.last_data_out & 0x80) || !(env.driven_d0_d7 & 0x80) ||
+				!env.last_busy_irq)
+			fail("8-bit status poll %d saw BUSY=0 too early (data=0x%02x pins=0x%02x irq=%u)",
+			     poll, env.last_data_out, env.driven_d0_d7,
+			     env.last_busy_irq);
+		avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 0);
+		advance_cycles(env.avr, 1);
+	}
+
+	/* Advance to 1 cycle before the 37 us deadline: must still be busy */
+	if (env.avr->cycle < write_cycle + busy_cycles - 2)
+		advance_cycles(env.avr,
+				(write_cycle + busy_cycles - 2) - env.avr->cycle);
+	drive_bus8(&env.lcd, 0, 1, 0x00);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 1);
+	advance_cycles(env.avr, 1);
+	if (!(env.last_data_out & 0x80) || !(env.driven_d0_d7 & 0x80) ||
+			!env.last_busy_irq)
+		fail("status cleared before 37 us deadline (data=0x%02x pins=0x%02x irq=%u)",
+		     env.last_data_out, env.driven_d0_d7, env.last_busy_irq);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 0);
+
+	/* Advance to the exact 37 us deadline: BUSY must clear */
+	advance_cycles(env.avr, 1);
+	if (env.last_busy_irq != 0 ||
+			hd44780_get_private_flag(&env.lcd, HD44780_PRIV_FLAG_BUSY))
+		fail("BUSY stayed asserted after 37 us deadline (irq=%u)",
+		     env.last_busy_irq);
+	drive_bus8(&env.lcd, 0, 1, 0x00);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 1);
+	advance_cycles(env.avr, 1);
+	if (env.last_data_out != 0x01 || env.driven_d0_d7 != 0x01)
+		fail("status after busy timer: data=0x%02x pins=0x%02x, want 0x01",
+		     env.last_data_out, env.driven_d0_d7);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 0);
+
+	teardown_lcd(&env);
+}
+
+/* avr_reset() mid-BUSY must immediately lower IRQ_HD44780_BUSY on an idle bus
+ * and let a subsequent status read observe BUSY=0. */
+static void
+test_avr_reset_mid_busy(void)
+{
+	struct lcd_env env;
+	setup_lcd(&env, 1);
+
+	drive_bus8(&env.lcd, 0, 0, 0x85);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 1);
+	advance_cycles(env.avr, 1);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 0);
+	if (!hd44780_get_private_flag(&env.lcd, HD44780_PRIV_FLAG_BUSY) ||
+			!env.last_busy_irq)
+		fail("expected BUSY=1 before avr_reset()");
+
+	avr_reset(env.avr);
+	if (env.last_busy_irq != 0 ||
+			hd44780_get_private_flag(&env.lcd, HD44780_PRIV_FLAG_BUSY))
+		fail("BUSY IRQ/flag stayed asserted after avr_reset() on idle bus");
+
+	drive_bus8(&env.lcd, 0, 1, 0x00);
+	env.last_data_out = 0xFF;
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 1);
+	advance_cycles(env.avr, 1);
+	if (env.last_data_out != 0x05 || env.driven_d0_d7 != 0x05)
+		fail("unexpected post-reset status: status=0x%02x pins=0x%02x, want 0x05",
+		     env.last_data_out, env.driven_d0_d7);
+	avr_raise_irq(env.lcd.irq + IRQ_HD44780_E, 0);
+
+	teardown_lcd(&env);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -363,6 +465,8 @@ main(int argc, char **argv)
 	test_multicycle_jmp_read_ordering();
 	test_avr_reset_during_active_write();
 	test_avr_reset_with_pending_e_rising();
+	test_8bit_busy_persistence_and_deadline();
+	test_avr_reset_mid_busy();
 
 	tests_success();
 	return 0;

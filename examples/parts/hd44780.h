@@ -29,8 +29,8 @@
  *
  * + As usual, the "RW" pin is optional if you are willing to wait for the
  *   specific number of cycles as per the datasheet (37uS between operations)
- * + If you decide to use the RW pin, the "busy" flag is supported and will
- *   be automatically cleared on the second read, to exercise the code a bit.
+ * + If you decide to use the RW pin, the "busy" flag is supported and stays
+ *   asserted until the command execution delay elapses.
  * + Cursor is supported, but no "display shift"
  * + The Character RAM is supported, but is not currently drawn.
  *

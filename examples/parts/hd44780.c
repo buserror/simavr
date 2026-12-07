@@ -66,9 +66,7 @@ _hd44780_clear_screen(
 
 
 /*
- * This is called when the delay between operations is triggered
- * without the AVR firmware 'reading' the status byte. It
- * automatically clears the BUSY flag for the next command
+ * Called when the command execution delay elapses to clear the BUSY flag.
  */
 static avr_cycle_count_t
 _hd44780_busy_timer(
@@ -103,9 +101,13 @@ _hd44780_avr_reset(
 {
 	hd44780_t *b = (hd44780_t *)((char *)io - offsetof(hd44780_t, io));
 
-	/* avr_reset() clears the cycle-timer pool, dropping any pending
-	 * deferred E-rising timer. Resync the processed E state to the
-	 * current pin level. */
+	/* avr_reset() clears the cycle-timer pool, dropping any pending busy
+	 * or deferred E-rising timers. Clear BUSY immediately and resync the
+	 * processed E state to the current pin level. */
+	if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_BUSY)) {
+		hd44780_set_private_flag(b, HD44780_PRIV_FLAG_BUSY, 0);
+		avr_raise_irq(b->irq + IRQ_HD44780_BUSY, 0);
+	}
 	int e_now = !!(b->pinstate & (1 << IRQ_HD44780_E));
 	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_E, e_now);
 	if (e_now) {
@@ -330,13 +332,6 @@ hd44780_process_read(
 			b->readpins = b->cursor < 0x80 ? b->cursor : b->cursor-0x80;
 			int busy = hd44780_get_private_flag(b, HD44780_PRIV_FLAG_BUSY);
 			b->readpins |= busy ? 0x80 : 0;
-
-		//	if (busy) printf("Good boy, guy's reading status byte\n");
-			// now that we're read the busy flag, clear it and clear
-			// the timer too
-			hd44780_set_private_flag(b, HD44780_PRIV_FLAG_BUSY, 0);
-			avr_raise_irq(b->irq + IRQ_HD44780_BUSY, 0);
-			avr_cycle_timer_cancel(b->avr, _hd44780_busy_timer, b);
 		}
 		avr_raise_irq(b->irq + IRQ_HD44780_DATA_OUT, b->readpins);
 
