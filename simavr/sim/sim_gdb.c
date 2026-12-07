@@ -285,9 +285,15 @@ gdb_write_register(
 			g->avr->data[R_SPL] = src[0];
 			g->avr->data[R_SPH] = src[1];
 			return 2;
-		case 34:
-			g->avr->pc = src[0] | (src[1] << 8) | (src[2] << 16) | (src[3] << 24);
+		case 34: {
+			avr_flashaddr_t pc = src[0] | (src[1] << 8) | (src[2] << 16) | (src[3] << 24);
+#if CONFIG_SIMAVR_TRACE
+			if (g->avr->trace_data && pc != g->avr->pc)
+				g->avr->trace_data->boot_handoff = 0;
+#endif
+			g->avr->pc = pc;
 			return 4;
+		}
 	}
 	return 1;
 }

@@ -181,6 +181,10 @@ struct avr_trace_data_t {
 	// keeps track of which registers gets touched by instructions
 	// reset before each new instructions. Allows meaningful traces
 	uint32_t	touched[512 / 32];	// debug
+
+	// Boot-section handoff state for PC 0 detection across instructions and IRQs
+	uint8_t		boot_handoff;
+	uint64_t	irq_boot_handoff;
 };
 
 typedef void (*avr_run_t)(

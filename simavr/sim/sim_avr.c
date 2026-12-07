@@ -140,9 +140,9 @@ avr_init(
 	avr->codeend = avr->flashend;
 	avr->data = malloc(avr->ramend + 1);
 	memset(avr->data, 0, avr->ramend + 1);
-#ifdef CONFIG_SIMAVR_TRACE
+#if CONFIG_SIMAVR_TRACE
 	avr->trace_data = calloc(1, sizeof(struct avr_trace_data_t));
-        avr->trace_data->data_names_size = avr->ioend + 1;
+	avr->trace_data->data_names_size = avr->ioend + 1;
 #endif
 	avr->data_names = calloc(avr->ioend + 1, sizeof (char *));
 	/* put "something" in the serial number */
@@ -278,6 +278,12 @@ avr_reset(
 		port = port->next;
 	}
 	avr->cycle = 0; // Prevent crash
+#if CONFIG_SIMAVR_TRACE
+	if (avr->trace_data) {
+		avr->trace_data->boot_handoff = 0;
+		avr->trace_data->irq_boot_handoff = 0;
+	}
+#endif
 
 	avr->resetting = 0;
 }
