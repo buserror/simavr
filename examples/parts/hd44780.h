@@ -48,6 +48,7 @@
 #ifndef __HD44780_H__
 #define __HD44780_H__
 
+#include "sim_io.h"
 #include "sim_irq.h"
 
 enum {
@@ -94,6 +95,9 @@ enum {
     HD44780_PRIV_FLAG_BUSY = 0,			// 1: Busy between instructions, 0: ready
     HD44780_PRIV_FLAG_LOWNIBBLE,		// 1: 4 bits mode, write/read low nibble
     HD44780_PRIV_FLAG_REENTRANT,		// 1: Do not update pins
+    HD44780_PRIV_FLAG_E,				// Last processed state of E pin
+    HD44780_PRIV_FLAG_RW,				// Latched RW state on E rising edge
+    HD44780_PRIV_FLAG_RS,				// Latched RS state on E rising edge
 };
 
 
@@ -127,8 +131,15 @@ typedef struct hd44780_t
 	void (*on_state_lock)(void *);
 	void *on_state_unlock_parameter;
 	void (*on_state_unlock)(void *);
+
+	avr_io_t io;				// registered with AVR to observe avr_reset()
 } hd44780_t;
 
+/*
+ * Initialize an HD44780 instance and attach it to avr (including an avr_io_t
+ * reset hook). The caller must keep b alive until avr_terminate(avr), and
+ * must only re-initialize b after avr_terminate(avr).
+ */
 void
 hd44780_init(
 		struct avr_t *avr,
