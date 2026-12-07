@@ -213,6 +213,14 @@ avr_interrupt_reti(
 	avr_int_table_p table = &avr->interrupts;
 	if (table->running_ptr) {
 		avr_int_vector_t * vector = table->running[--table->running_ptr];
+#if CONFIG_SIMAVR_TRACE
+		if (avr->trace_data &&
+				table->running_ptr < sizeof(avr->trace_data->irq_boot_handoff) * 8) {
+			avr->trace_data->boot_handoff =
+				(avr->trace_data->irq_boot_handoff >> table->running_ptr) & 1;
+			avr->trace_data->irq_boot_handoff &= ~(1ULL << table->running_ptr);
+		}
+#endif
 		avr_raise_irq(vector->irq + AVR_INT_IRQ_RUNNING, 0);
 	}
 	avr_raise_irq(table->irq + AVR_INT_IRQ_RUNNING,
@@ -300,7 +308,22 @@ another:
 		avr_raise_irq(table->irq + AVR_INT_IRQ_RUNNING, vector->vector);
 		if (table->running_ptr == ARRAY_SIZE(table->running)) {
 			AVR_LOG(avr, LOG_ERROR, "%s run out of nested stack! vector=%d", __func__, vector->vector);
+#if CONFIG_SIMAVR_TRACE
+			if (avr->trace_data)
+				avr->trace_data->boot_handoff = 0;
+#endif
 		} else {
+#if CONFIG_SIMAVR_TRACE
+			if (avr->trace_data) {
+				if (table->running_ptr < sizeof(avr->trace_data->irq_boot_handoff) * 8) {
+					if (avr->trace_data->boot_handoff)
+						avr->trace_data->irq_boot_handoff |= 1ULL << table->running_ptr;
+					else
+						avr->trace_data->irq_boot_handoff &= ~(1ULL << table->running_ptr);
+				}
+				avr->trace_data->boot_handoff = 0;
+			}
+#endif
 			table->running[table->running_ptr++] = vector;
 		}
 		avr_clear_interrupt(avr, vector);
