@@ -94,6 +94,9 @@ enum {
     HD44780_PRIV_FLAG_BUSY = 0,			// 1: Busy between instructions, 0: ready
     HD44780_PRIV_FLAG_LOWNIBBLE,		// 1: 4 bits mode, write/read low nibble
     HD44780_PRIV_FLAG_REENTRANT,		// 1: Do not update pins
+    HD44780_PRIV_FLAG_E,				// Last processed state of E pin
+    HD44780_PRIV_FLAG_RW,				// Latched RW state on E rising edge
+    HD44780_PRIV_FLAG_RS,				// Latched RS state on E rising edge
 };
 
 
