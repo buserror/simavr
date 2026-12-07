@@ -517,8 +517,7 @@ _avr_vcd_notify(
 			   vcd->signal[irq->irq].name, irq->value, value);
 	}
 	if (!vcd->output) {
-		if (!vcd->text)
-			AVR_LOG(vcd->avr, LOG_WARNING, "%s: no output\n", __FUNCTION__);
+		/* Changes are expected before recording starts or after it stops. */
 		return;
 	}
 
