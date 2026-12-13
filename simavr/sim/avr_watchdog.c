@@ -110,12 +110,22 @@ static void avr_watchdog_write(
 	avr_core_watch_write(avr, addr, v);
 
 	// a core without a WDCE bit: WDE and WDP are freely writable
-	if (old_wdce || !p->wdce.reg) {
+	if (old_wdce || !p->wdce.reg || p->wdce_wde_only) {
 		uint8_t old_wdp = avr_regbit_get_array(avr, p->wdp, 4);
 
 		// wdrf (watchdog reset flag) must be cleared before wde can be cleared.
 		if (avr_regbit_get(avr, p->wdrf))
 			avr_regbit_set(avr, p->wde);
+
+		// WDCE guards only the clearing of WDE, written together with WDE
+		if (p->wdce_wde_only && !old_wdce) {
+			if (old_wde)
+				avr_regbit_set(avr, p->wde);
+			if (avr_regbit_get(avr, p->wdce) && avr_regbit_from_value(avr, p->wde, v))
+				avr_cycle_timer_register(avr, 4, avr_wdce_clear, p);
+			else
+				avr_regbit_clear(avr, p->wdce);
+		}
 
 		avr_watchdog_set_cycle_count_and_timer(avr, p, was_enabled, old_wdp);
 	} else {

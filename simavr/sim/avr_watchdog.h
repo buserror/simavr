@@ -38,6 +38,7 @@ typedef struct avr_watchdog_t {
 	avr_regbit_t 	wdp[4];			// watchdog Timer Prescaler
 	uint32_t		osc_cycles;		// oscillator cycles at WDP 0, 0 = 2048
 	uint32_t		osc_frequency;	// oscillator frequency, 0 = 128 kHz
+	uint8_t			wdce_wde_only;	// WDCE guards only clearing WDE, WDP is free
 
 	avr_int_vector_t watchdog;	// watchdog interrupt
 
