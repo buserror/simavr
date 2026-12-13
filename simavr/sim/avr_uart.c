@@ -211,7 +211,9 @@ avr_uart_baud_write(
 	uint32_t val = avr_regbit_get(avr,p->ubrrl) | (avr_regbit_get(avr,p->ubrrh) << 8);
 
 	const int databits[] = { 5,6,7,8,  /* 'reserved', assume 8 */8,8,8, 9 };
-	int db = databits[avr_regbit_get(avr, p->ucsz) | (avr_regbit_get(avr, p->ucsz2) << 2)];
+	// a core without UCSZ1:0 has 8 data bits, or 9 with UCSZ2
+	uint8_t ucsz = p->ucsz.reg ? avr_regbit_get(avr, p->ucsz) : 3;
+	int db = databits[ucsz | (avr_regbit_get(avr, p->ucsz2) << 2)];
 	int sb = 1 + avr_regbit_get(avr, p->usbs);
 	int word_size = 1 /* start */ + db /* data bits */ + 1 /* parity */ + sb /* stops */;
 	int cycles_per_bit = (val+1)*8;
