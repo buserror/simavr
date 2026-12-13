@@ -55,7 +55,8 @@ avr_eeprom_write(
 		void * param)
 {
 	avr_eeprom_t * p = (avr_eeprom_t *)param;
-	uint8_t eempe = avr_regbit_get(avr, p->eempe);
+	// a core without an EEMPE bit: EEPE alone writes
+	uint8_t eempe = p->eempe.reg ? avr_regbit_get(avr, p->eempe) : 1;
 
 	avr_core_watch_write(avr, addr, v);
 
@@ -72,7 +73,7 @@ avr_eeprom_write(
 			ee_addr >= p->size) {
 		AVR_LOG(avr, LOG_ERROR, "EEPROM: *** %s address out of bounds: %04x > %04x,"
 								" wrapping to %04x (PC=%04x)\n",
-				eempe ? "Write" : "Read",
+				avr_regbit_get(avr, p->eere) ? "Read" : "Write",
 				ee_addr, p->size-1, ee_addr & (p->size-1),
 				avr->pc);
 		ee_addr = ee_addr & (p->size-1);
