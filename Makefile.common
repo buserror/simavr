@@ -179,10 +179,8 @@ endif
 	@${AVR}objdump -j .text -j .data -j .bss -d  ${<} > ${@}
 
 # --mcall-prologues can be used here, but messes up debugging a little
-%.axf: %.c
-ifneq ($(E),)
-	@echo AVR-CC ${<}
-endif
+define avr_cc
+	$(if $(E),@echo AVR-CC ${<})
 	${AVR}gcc -Wall -gdwarf-2 -Os -std=gnu99 \
 			-mmcu=${shell v=${<} && echo $${v/_*}} \
 			-DF_CPU=8000000 \
@@ -193,6 +191,14 @@ endif
 			-I$(SIMAVR)/sim/avr -I../simavr/sim/avr -I../../simavr/sim/avr \
 			${AVR_LDFLAGS} ${filter-out %.h, ${^}} -o ${@}
 	@${AVR}size ${@}|sed '1d'
+endef
+
+%.axf: %.c
+	${avr_cc}
+
+# the parts that avr-gcc supports for assembler only
+%.axf: %.S
+	${avr_cc}
 
 # this rule has precedence
 ${OBJ}/sim_%.o : cores/sim_%.c | ${OBJ}

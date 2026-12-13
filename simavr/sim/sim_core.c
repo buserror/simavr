@@ -231,7 +231,8 @@ void _call_sram_irqs(avr_t *avr, uint16_t addr) {
 void avr_core_watch_write(avr_t *avr, uint16_t addr, uint8_t v)
 {
 	if (addr > avr->ramend) {
-		uint16_t ramstart = avr->ioend + 1;
+		// without SRAM, wrap into the whole data space
+		uint16_t ramstart = avr->ramend > avr->ioend ? avr->ioend + 1 : 0;
 		uint16_t ramsize = avr->ramend - ramstart + 1;
 		uint16_t wrapped_addr = ramstart + ((addr - ramstart) % ramsize);
 		AVR_LOG(avr, LOG_WARNING,
@@ -266,7 +267,7 @@ void avr_core_watch_write(avr_t *avr, uint16_t addr, uint8_t v)
 uint8_t avr_core_watch_read(avr_t *avr, uint16_t addr)
 {
 	if (addr > avr->ramend) {
-		uint16_t ramstart = avr->ioend + 1;
+		uint16_t ramstart = avr->ramend > avr->ioend ? avr->ioend + 1 : 0;
 		uint16_t ramsize = avr->ramend - ramstart + 1;
 		uint16_t wrapped_addr = ramstart + ((addr - ramstart) % ramsize);
 		AVR_LOG(avr, LOG_WARNING,
@@ -418,6 +419,13 @@ static inline uint8_t _avr_pop8(avr_t * avr)
 
 int _avr_push_addr(avr_t * avr, avr_flashaddr_t addr)
 {
+	if (avr->hw_stack_size) {
+		// 0838H "Subroutine and Interrupt Hardware Stack": loses the oldest
+		memmove(avr->hw_stack + 1, avr->hw_stack,
+				(avr->hw_stack_size - 1) * sizeof(avr->hw_stack[0]));
+		avr->hw_stack[0] = addr;
+		return avr->address_size;
+	}
 	uint16_t sp = _avr_sp_get(avr);
 	addr >>= 1;
 	for (int i = 0; i < avr->address_size; i++, addr >>= 8, sp--) {
@@ -429,6 +437,12 @@ int _avr_push_addr(avr_t * avr, avr_flashaddr_t addr)
 
 avr_flashaddr_t _avr_pop_addr(avr_t * avr)
 {
+	if (avr->hw_stack_size) {
+		avr_flashaddr_t res = avr->hw_stack[0];
+		memmove(avr->hw_stack, avr->hw_stack + 1,
+				(avr->hw_stack_size - 1) * sizeof(avr->hw_stack[0]));
+		return res;
+	}
 	uint16_t sp = _avr_sp_get(avr) + 1;
 	avr_flashaddr_t res = 0;
 	for (int i = 0; i < avr->address_size; i++, sp++) {
@@ -1050,7 +1064,8 @@ run_one_again:
 			switch (opcode & 0xd008) {
 				case 0xa000:
 				case 0x8000: {	// LD (LDD) -- Load Indirect using Z -- 10q0 qqsd dddd yqqq
-					uint16_t v = avr->data[R_ZL] | (avr->data[R_ZH] << 8);
+					// z_8bit: R31 is not part of Z, 0838H "Register Indirect"
+					uint16_t v = avr->data[R_ZL] | (avr->z_8bit ? 0 : avr->data[R_ZH] << 8);
 					get_d5_q6(opcode);
 					if (opcode & 0x0200) {
 						STATE("st (Z+%d[%04x]), %s[%02x]  \t%s\n",

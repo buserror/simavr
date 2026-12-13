@@ -64,9 +64,11 @@ static void avr_watchdog_set_cycle_count_and_timer(
 {
 	// If nothing else, always ensure we have a valid cycle count...
 	uint8_t wdp = avr_regbit_get_array(avr, p->wdp, 4);
+	uint32_t osc_cycles = p->osc_cycles ? p->osc_cycles : 2048;
+	uint32_t osc_frequency = p->osc_frequency ? p->osc_frequency : 128000;
 
-	p->cycle_count = 2048 << wdp;
-	p->cycle_count = (p->cycle_count * avr->frequency) / 128000;
+	p->cycle_count = osc_cycles << wdp;
+	p->cycle_count = (p->cycle_count * avr->frequency) / osc_frequency;
 
 	uint8_t wde = avr_regbit_get(avr, p->wde);
 	uint8_t wdie = avr_regbit_get(avr, p->watchdog.enable);
@@ -82,9 +84,8 @@ static void avr_watchdog_set_cycle_count_and_timer(
 			{ 0, "reset" }, { "enabled", "enabled and set" } };
 
 	if (wde || wdie) {
-		AVR_LOG(avr, LOG_TRACE,
-				"WATCHDOG: %s to %d cycles @ 128kz (* %d) = %d CPU cycles.\n",
-				message[enable_changed][wdp_changed], 2048 << wdp,
+		AVR_LOG(avr, LOG_TRACE, "WATCHDOG: %s to %d cycles @ %dkHz (* %d) = %d CPU cycles.\n",
+				message[enable_changed][wdp_changed], osc_cycles << wdp, osc_frequency / 1000,
 				1 << wdp, (int)p->cycle_count);
 
 		avr_cycle_timer_register(avr, p->cycle_count, avr_watchdog_timer, p);
@@ -108,7 +109,8 @@ static void avr_watchdog_write(
 	uint8_t old_v = avr->data[addr]; // allow gdb to see write...
 	avr_core_watch_write(avr, addr, v);
 
-	if (old_wdce) {
+	// a core without a WDCE bit: WDE and WDP are freely writable
+	if (old_wdce || !p->wdce.reg) {
 		uint8_t old_wdp = avr_regbit_get_array(avr, p->wdp, 4);
 
 		// wdrf (watchdog reset flag) must be cleared before wde can be cleared.
@@ -213,5 +215,6 @@ void avr_watchdog_init(avr_t * avr, avr_watchdog_t * p)
 	avr_register_io(avr, &p->io);
 	avr_register_vector(avr, &p->watchdog);
 
-	avr_register_io_write(avr, p->wdce.reg, avr_watchdog_write, p);
+	// WDE marks the control register on every core
+	avr_register_io_write(avr, p->wde.reg, avr_watchdog_write, p);
 }
