@@ -220,6 +220,7 @@ typedef struct avr_t {
 	uint8_t				address_size;	// 2, or 3 for cores >128KB in flash
 	uint8_t				hw_stack_size;	// 0 = SP and SRAM, else hw_stack levels
 	avr_flashaddr_t		hw_stack[3];	// for cores without SRAM
+	uint8_t				z_8bit;			// LD/ST Z uses R30 alone, for cores without SRAM
 	struct {
 		avr_regbit_t		porf;
 		avr_regbit_t		extrf;
