@@ -418,6 +418,13 @@ static inline uint8_t _avr_pop8(avr_t * avr)
 
 int _avr_push_addr(avr_t * avr, avr_flashaddr_t addr)
 {
+	if (avr->hw_stack_size) {
+		// 0838H "Subroutine and Interrupt Hardware Stack": loses the oldest
+		memmove(avr->hw_stack + 1, avr->hw_stack,
+				(avr->hw_stack_size - 1) * sizeof(avr->hw_stack[0]));
+		avr->hw_stack[0] = addr;
+		return avr->address_size;
+	}
 	uint16_t sp = _avr_sp_get(avr);
 	addr >>= 1;
 	for (int i = 0; i < avr->address_size; i++, addr >>= 8, sp--) {
@@ -429,6 +436,12 @@ int _avr_push_addr(avr_t * avr, avr_flashaddr_t addr)
 
 avr_flashaddr_t _avr_pop_addr(avr_t * avr)
 {
+	if (avr->hw_stack_size) {
+		avr_flashaddr_t res = avr->hw_stack[0];
+		memmove(avr->hw_stack, avr->hw_stack + 1,
+				(avr->hw_stack_size - 1) * sizeof(avr->hw_stack[0]));
+		return res;
+	}
 	uint16_t sp = _avr_sp_get(avr) + 1;
 	avr_flashaddr_t res = 0;
 	for (int i = 0; i < avr->address_size; i++, sp++) {
