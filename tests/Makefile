@@ -19,7 +19,7 @@
 #	You should have received a copy of the GNU General Public License
 #	along with simavr.  If not, see <http://www.gnu.org/licenses/>.
 
-sources		:= $(wildcard at*.c)
+sources		:= $(wildcard at*.c at*.S)
 simavr 		= ..
 
 IPATH 		+= ${simavr}/include
@@ -33,7 +33,7 @@ include ../Makefile.common
 
 tst: ${patsubst %.c, ${OBJ}/%.tst, ${tests_src}}
 
-axf: ${sources:.c=.axf}
+axf: ${addsuffix .axf, ${basename ${sources}}}
 
 hex: atmega88_example.hex
 

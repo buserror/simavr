@@ -848,7 +848,7 @@ void sim_default_mcu(elf_firmware_t * fp, const char * filename)
 	if (!ep || (ep - sp) >= sizeof fp->mmcu)
 		return;
 
-	if (strncmp(sp, "attiny", 6) && strncmp(sp, "atmega", 6))
+	if (strncmp(sp, "attiny", 6) && strncmp(sp, "atmega", 6) && strncmp(sp, "at90", 4))
 		return;
 	strncpy(fp->mmcu, sp, (ep - sp));
 	fp->mmcu[ep - sp] = 0;
