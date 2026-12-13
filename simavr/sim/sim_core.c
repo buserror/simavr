@@ -231,7 +231,8 @@ void _call_sram_irqs(avr_t *avr, uint16_t addr) {
 void avr_core_watch_write(avr_t *avr, uint16_t addr, uint8_t v)
 {
 	if (addr > avr->ramend) {
-		uint16_t ramstart = avr->ioend + 1;
+		// without SRAM, wrap into the whole data space
+		uint16_t ramstart = avr->ramend > avr->ioend ? avr->ioend + 1 : 0;
 		uint16_t ramsize = avr->ramend - ramstart + 1;
 		uint16_t wrapped_addr = ramstart + ((addr - ramstart) % ramsize);
 		AVR_LOG(avr, LOG_WARNING,
@@ -266,7 +267,7 @@ void avr_core_watch_write(avr_t *avr, uint16_t addr, uint8_t v)
 uint8_t avr_core_watch_read(avr_t *avr, uint16_t addr)
 {
 	if (addr > avr->ramend) {
-		uint16_t ramstart = avr->ioend + 1;
+		uint16_t ramstart = avr->ramend > avr->ioend ? avr->ioend + 1 : 0;
 		uint16_t ramsize = avr->ramend - ramstart + 1;
 		uint16_t wrapped_addr = ramstart + ((addr - ramstart) % ramsize);
 		AVR_LOG(avr, LOG_WARNING,
@@ -1063,7 +1064,8 @@ run_one_again:
 			switch (opcode & 0xd008) {
 				case 0xa000:
 				case 0x8000: {	// LD (LDD) -- Load Indirect using Z -- 10q0 qqsd dddd yqqq
-					uint16_t v = avr->data[R_ZL] | (avr->data[R_ZH] << 8);
+					// z_8bit: R31 is not part of Z, 0838H "Register Indirect"
+					uint16_t v = avr->data[R_ZL] | (avr->z_8bit ? 0 : avr->data[R_ZH] << 8);
 					get_d5_q6(opcode);
 					if (opcode & 0x0200) {
 						STATE("st (Z+%d[%04x]), %s[%02x]  \t%s\n",
