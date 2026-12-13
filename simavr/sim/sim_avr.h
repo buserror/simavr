@@ -218,6 +218,8 @@ typedef struct avr_t {
 	avr_io_addr_t		rampz;	// optional, only for ELPM/SPM on >64Kb cores
 	avr_io_addr_t		eind;	// optional, only for EIJMP/EICALL on >64Kb cores
 	uint8_t				address_size;	// 2, or 3 for cores >128KB in flash
+	uint8_t				hw_stack_size;	// 0 = SP and SRAM, else hw_stack levels
+	avr_flashaddr_t		hw_stack[3];	// for cores without SRAM
 	struct {
 		avr_regbit_t		porf;
 		avr_regbit_t		extrf;

@@ -250,7 +250,8 @@ avr_reset(
 	avr->state = cpu_Running;
 	for(int i = 0x20; i <= avr->ioend; i++)
 		avr->data[i] = 0;
-	_avr_sp_set(avr, avr->ramend);
+	if (!avr->hw_stack_size)
+		_avr_sp_set(avr, avr->ramend);
 	avr_update_reset_vector(avr);
 	avr->pc = avr->reset_pc;	// Likely to be zero
 	for (int i = 0; i < 8; i++)
