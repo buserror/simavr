@@ -32,10 +32,12 @@ extern "C" {
 typedef struct avr_watchdog_t {
 	avr_io_t	io;
 
-	avr_regbit_t 	wdrf;		// watchdog reset flag (in MCU Status Register)
-	avr_regbit_t 	wdce;		// watchdog change enable
-	avr_regbit_t 	wde;		// watchdog enabled
-	avr_regbit_t 	wdp[4];		// watchdog Timer Prescaler
+	avr_regbit_t 	wdrf;			// watchdog reset flag (in MCU Status Register)
+	avr_regbit_t 	wdce;			// watchdog change enable
+	avr_regbit_t 	wde;			// watchdog enabled
+	avr_regbit_t 	wdp[4];			// watchdog Timer Prescaler
+	uint32_t		osc_cycles;		// oscillator cycles at WDP 0, 0 = 2048
+	uint32_t		osc_frequency;	// oscillator frequency, 0 = 128 kHz
 
 	avr_int_vector_t watchdog;	// watchdog interrupt
 
