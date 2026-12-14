@@ -82,6 +82,7 @@ typedef struct avr_vcd_t {
 	struct argv_t	* input_line;
 	uint8_t         stop;           // At end of input.
 	uint8_t         text;           // Text output to console.
+	uint8_t         suspended;      // Recording not active.
 
 	int 				signal_count;
 	avr_vcd_signal_t	signal[AVR_VCD_MAX_SIGNALS];

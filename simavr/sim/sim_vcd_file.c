@@ -56,6 +56,7 @@ avr_vcd_init(
 	if (filename)
 		vcd->filename = strdup(filename);
 	vcd->period = avr_usec_to_cycles(vcd->avr, period);
+	vcd->suspended = 1;
 	return 0;
 }
 
@@ -509,6 +510,8 @@ _avr_vcd_notify(
 {
 	avr_vcd_t        * vcd = (avr_vcd_t *)param;
 
+	if (vcd->suspended)
+		return;
 	if (vcd->text) {
 		avr_t *avr = vcd->avr;
 
@@ -610,6 +613,7 @@ avr_vcd_start_with_comment(
 			return -1;
 		}
 	} else {
+		vcd->suspended = 0;
 		return 0; // Text output.
 	}
 
@@ -640,6 +644,7 @@ avr_vcd_start_with_comment(
 				_avr_vcd_get_float_signal_text(s, out));
 	}
 	fprintf(vcd->output, "$end\n");
+	vcd->suspended = 0;
 	avr_cycle_timer_register(vcd->avr, vcd->period, _avr_vcd_timer, vcd);
 	return 0;
 }
@@ -648,6 +653,7 @@ int
 avr_vcd_stop(
 		avr_vcd_t * vcd)
 {
+	vcd->suspended = 1;
 	avr_cycle_timer_cancel(vcd->avr, _avr_vcd_timer, vcd);
 	avr_cycle_timer_cancel(vcd->avr, _avr_vcd_input_timer, vcd);
 
