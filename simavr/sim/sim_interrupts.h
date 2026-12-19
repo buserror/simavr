@@ -63,6 +63,7 @@ typedef struct  avr_int_table_t {
 	avr_int_pending_t pending;
 	uint8_t			running_ptr;
 	avr_int_vector_t *running[64]; // stack of nested interrupts
+	uint8_t			flag_enable_reg[0x200 / 8]; // enable registers of vectors with a flag (data address bitmap)
 	// global status for pending + running in interrupt context
 	avr_irq_t		irq[AVR_INT_IRQ_COUNT];
 } avr_int_table_t, *avr_int_table_p;
@@ -75,6 +76,12 @@ void
 avr_register_vector(
 		struct avr_t *avr,
 		avr_int_vector_t * vector);
+// call after a write to IO data address 'addr': a vector whose enable bit is now on
+// and whose raised flag is still set becomes pending (as on the chip)
+void
+avr_interrupt_enable_written(
+		struct avr_t *avr,
+		uint16_t addr);
 // raise an interrupt (if enabled). The interrupt is latched and will be called later
 // return non-zero if the interrupt was raised and is now pending
 int
