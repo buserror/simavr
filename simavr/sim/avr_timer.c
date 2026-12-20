@@ -325,10 +325,18 @@ avr_timer_tov(
 
 	for (int compi = 0; compi < AVR_TIMER_COMP_COUNT; compi++) {
 		if (p->comp[compi].comp_cycles) {
-			if (p->comp[compi].comp_cycles < p->tov_cycles && p->comp[compi].comp_cycles >= (avr->cycle - when)) {
+			/*
+			 * When called from the cycle timer (!start) the overflow can be
+			 * handled a few cycles late, after a multi-cycle instruction. A
+			 * match already due in the new period then fires now instead of
+			 * being skipped for a whole period.
+			 */
+			avr_cycle_count_t match = next + p->comp[compi].comp_cycles;
+			if (p->comp[compi].comp_cycles < p->tov_cycles &&
+					(!start || p->comp[compi].comp_cycles >= (avr->cycle - when))) {
 				avr_timer_comp_on_tov(p, when, compi);
 				avr_cycle_timer_register(avr,
-					p->comp[compi].comp_cycles - (avr->cycle - next),
+					match > avr->cycle ? match - avr->cycle : 0,
 					dispatch[compi], p);
 			} else if (p->tov_cycles == p->comp[compi].comp_cycles && !start)
 				dispatch[compi](avr, when, param);
