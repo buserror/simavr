@@ -47,6 +47,7 @@ Supported IOs
 
 Emulated Cores (very easy to add new ones!)
 --------------
++ New: two pre-millenial cores (one with no RAM!) are supported on branch EOL.
 + ATMega2560
 + AT90USB162 (with USB!)
 + ATMega1281
