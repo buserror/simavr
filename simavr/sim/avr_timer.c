@@ -316,8 +316,14 @@ avr_timer_tov(
 		}
 	}
 
-	if (!start)
-		avr_raise_interrupt(avr, &p->overflow);
+	if (!start) {
+		// In CTC with ICRn as TOP (WGM 12), reaching TOP sets ICFn, not TOVn
+		if (p->wgm_op_mode_kind == avr_timer_wgm_ctc &&
+				p->mode.top == avr_timer_wgm_reg_icr)
+			avr_raise_interrupt(avr, &p->icr);
+		else
+			avr_raise_interrupt(avr, &p->overflow);
+	}
 	p->tov_base = when;
 
 	static const avr_cycle_timer_t dispatch[AVR_TIMER_COMP_COUNT] =
@@ -586,7 +592,9 @@ avr_timer_reconfigure(
 			avr_timer_configure(p, p->cs_div_value, p->wgm_op_mode_size, reset);
 			break;
 		case avr_timer_wgm_ctc: {
-			avr_timer_configure(p, p->cs_div_value, _timer_get_ocr(p, AVR_TIMER_COMPA), reset);
+			uint16_t top = (p->mode.top == avr_timer_wgm_reg_icr) ?
+				_timer_get_icr(p) : _timer_get_ocr(p, AVR_TIMER_COMPA);
+			avr_timer_configure(p, p->cs_div_value, top, reset);
 		}	break;
 		case avr_timer_wgm_pwm: {
 			uint16_t top = (p->mode.top == avr_timer_wgm_reg_ocra) ?
@@ -720,6 +728,24 @@ avr_timer_write(
 
 		avr_timer_reconfigure(p, 1);
 	}
+}
+
+/*
+ * write to ICRn. When ICRn is the TOP of the counter (WGM 8, 10, 12 and 14),
+ * a new value changes the period, as a new OCRnA does when it is the TOP.
+ */
+static void
+avr_timer_write_icr(
+		struct avr_t * avr,
+		avr_io_addr_t addr,
+		uint8_t v,
+		void * param)
+{
+	avr_timer_t * p = (avr_timer_t *)param;
+	avr_core_watch_write(avr, addr, v);
+
+	if (p->mode.top == avr_timer_wgm_reg_icr)
+		avr_timer_reconfigure(p, 0);
 }
 
 /*
@@ -980,6 +1006,9 @@ avr_timer_init(
 	}
 	avr_register_io_write(avr, p->r_tcnt, avr_timer_tcnt_write, p);
 	avr_register_io_read(avr, p->r_tcnt, avr_timer_tcnt_read, p);
+	// As for OCRn, the low byte is the trigger
+	if (p->r_icr)
+		avr_register_io_write(avr, p->r_icr, avr_timer_write_icr, p);
 
 	if (p->as2.reg) {
 		p->ext_clock_flags = AVR_TIMER_EXTCLK_FLAG_VIRT;
