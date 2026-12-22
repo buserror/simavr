@@ -82,6 +82,19 @@ _hd44780_busy_timer(
 }
 
 static void
+_hd44780_start_busy(
+		hd44780_t *b,
+		uint32_t delay_usec)
+{
+	if (!delay_usec)
+		return;
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_BUSY, 1);
+	avr_raise_irq(b->irq + IRQ_HD44780_BUSY, 1);
+	avr_cycle_timer_register_usec(b->avr, delay_usec,
+		_hd44780_busy_timer, b);
+}
+
+static void
 hd44780_kick_cursor(
 	hd44780_t *b)
 {
@@ -253,15 +266,18 @@ hd44780_process_write(
 			printf("%s command %02x write when still BUSY\n", __FUNCTION__, b->datapins);
 		}
 		hd44780_lock_state(b);
-		if (b->pinstate & (1 << IRQ_HD44780_RS))	// write data
+		if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_RS))	// write data
 			delay = hd44780_write_data(b);
-		else										// write command
+		else													// write command
 			delay = hd44780_write_command(b);
 		hd44780_unlock_state(b);
 	}
 	return delay;
 }
 
+/*
+ * the E pin went high, and it's a read
+ */
 static uint32_t
 hd44780_process_read(
 		hd44780_t *b )
@@ -280,7 +296,7 @@ hd44780_process_read(
 
 	if (!done) { // new read
 
-		if (b->pinstate & (1 << IRQ_HD44780_RS)) {	// read data
+		if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_RS)) {	// read data
 			delay = 37;
 			b->readpins = b->vram[b->cursor];
 			hd44780_lock_state(b);
@@ -317,13 +333,14 @@ hd44780_process_read(
 	return delay;
 }
 
-static avr_cycle_count_t
-_hd44780_process_e_pinchange(
-		struct avr_t * avr,
-        avr_cycle_count_t when, void * param)
+static void
+_hd44780_handle_e_rising(
+		hd44780_t *b)
 {
-	hd44780_t *b = (hd44780_t *) param;
+	if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_E))
+		return;
 
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_E, 1);
 	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_REENTRANT, 1);
 
 #if 0
@@ -334,22 +351,47 @@ _hd44780_process_e_pinchange(
 			hd44780_get_flag(b, HD44780_FLAG_LOWNIBBLE) ? 'L' : 'H',
 			hd44780_get_flag(b, HD44780_FLAG_BUSY) ? 'B' : ' ');
 #endif
-	int delay = 0; // in uS
 
-	if (b->pinstate & (1 << IRQ_HD44780_RW))	// read !?!
-		delay = hd44780_process_read(b);
-	else										// write
-		delay = hd44780_process_write(b);
+	int rs = !!(b->pinstate & (1 << IRQ_HD44780_RS));
+	int rw = !!(b->pinstate & (1 << IRQ_HD44780_RW));
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_RS, rs);
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_RW, rw);
 
-	if (delay) {
-		hd44780_set_private_flag(b, HD44780_PRIV_FLAG_BUSY, 1);
-		avr_raise_irq(b->irq + IRQ_HD44780_BUSY, 1);
-		avr_cycle_timer_register_usec(b->avr, delay,
-			_hd44780_busy_timer, b);
+	if (rw) {
+		uint32_t delay = hd44780_process_read(b);
+		_hd44780_start_busy(b, delay);
 	}
 //	b->oldstate = b->pinstate;
 	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_REENTRANT, 0);
+}
+
+static avr_cycle_count_t
+_hd44780_process_e_rising(
+		struct avr_t * avr,
+        avr_cycle_count_t when, void * param)
+{
+	hd44780_t *b = (hd44780_t *) param;
+
+	if (b->pinstate & (1 << IRQ_HD44780_E))
+		_hd44780_handle_e_rising(b);
 	return 0;
+}
+
+static void
+_hd44780_handle_e_falling(
+		hd44780_t *b)
+{
+	if (!hd44780_get_private_flag(b, HD44780_PRIV_FLAG_E))
+		return;
+
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_E, 0);
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_REENTRANT, 1);
+
+	if (!hd44780_get_private_flag(b, HD44780_PRIV_FLAG_RW)) {
+		uint32_t delay = hd44780_process_write(b);
+		_hd44780_start_busy(b, delay);
+	}
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_REENTRANT, 0);
 }
 
 static void
@@ -372,6 +414,13 @@ hd44780_pin_changed_hook(
 			// don't decode our own readback as RS/RW/E
 			if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_REENTRANT))
 				return;
+			// Flush a pending E rising edge before overwriting RS/RW
+			// if this aggregate update drops E.
+			if ((old & (1 << IRQ_HD44780_E)) && !((value >> 5) & 1) &&
+					!hd44780_get_private_flag(b, HD44780_PRIV_FLAG_E)) {
+				avr_cycle_timer_cancel(b->avr, _hd44780_process_e_rising, b);
+				_hd44780_handle_e_rising(b);
+			}
 			for (int i = 0; i < 4; i++)
 				hd44780_pin_changed_hook(b->irq + IRQ_HD44780_D4 + i,
 						((value >> i) & 1), param);
@@ -387,9 +436,17 @@ hd44780_pin_changed_hook(
 	b->pinstate = (b->pinstate & ~(1 << irq->irq)) | (value << irq->irq);
 	int eo = old & (1 << IRQ_HD44780_E);
 	int e = b->pinstate & (1 << IRQ_HD44780_E);
-	// on the E pin rising edge, do stuff otherwise just exit
-	if (!eo && e)
-		avr_cycle_timer_register(b->avr, 1, _hd44780_process_e_pinchange, b);
+	if (!eo && e) {
+		// Defer E rise until the current port update settles so
+		// simultaneous RS/RW updates apply before latching.
+		avr_cycle_timer_register(b->avr, 0, _hd44780_process_e_rising, b);
+	} else if (eo && !e) {
+		if (!hd44780_get_private_flag(b, HD44780_PRIV_FLAG_E)) {
+			avr_cycle_timer_cancel(b->avr, _hd44780_process_e_rising, b);
+			_hd44780_handle_e_rising(b);
+		}
+		_hd44780_handle_e_falling(b);
+	}
 }
 
 static const char * irq_names[IRQ_HD44780_COUNT] = {
