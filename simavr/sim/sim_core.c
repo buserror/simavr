@@ -314,6 +314,7 @@ static inline void _avr_set_r(avr_t * avr, uint16_t r, uint8_t v)
 		}
         // _call_register_irqs(avr, r); // else section above could then be removed ?
 		_call_sram_irqs(avr, r); // Only for io region
+		avr_interrupt_enable_written(avr, r);
 	} else
 		avr->data[r] = v;
 }
