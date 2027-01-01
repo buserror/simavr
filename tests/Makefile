@@ -46,10 +46,10 @@ ifneq ($(E),)
 endif
 	${E}$(CC) -MMD ${CPPFLAGS} ${CFLAGS} ${LFLAGS} -o $@ ${patsubst %.h,, ${^}} $(LDFLAGS)
 
-# the hd44780 read-back test additionally links the part it exercises
+# the hd44780 tests additionally link the part they exercise
 parts	= ${simavr}/examples/parts
 
-${OBJ}/test_atmega644_hd44780.tst: tests.c test_atmega644_hd44780.c ${parts}/hd44780.c
+${OBJ}/test_atmega644_hd44780.tst ${OBJ}/test_hd44780_timing.tst: ${OBJ}/%.tst: tests.c %.c ${parts}/hd44780.c
 ifneq ($(E),)
 	@echo TST $@
 endif

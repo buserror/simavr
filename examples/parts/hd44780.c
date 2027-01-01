@@ -20,6 +20,7 @@
 	along with simavr.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -65,9 +66,7 @@ _hd44780_clear_screen(
 
 
 /*
- * This is called when the delay between operations is triggered
- * without the AVR firmware 'reading' the status byte. It
- * automatically clears the BUSY flag for the next command
+ * Called when the command execution delay elapses to clear the BUSY flag.
  */
 static avr_cycle_count_t
 _hd44780_busy_timer(
@@ -79,6 +78,43 @@ _hd44780_busy_timer(
 	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_BUSY, 0);
 	avr_raise_irq(b->irq + IRQ_HD44780_BUSY, 0);
 	return 0;
+}
+
+static void
+_hd44780_start_busy(
+		hd44780_t *b,
+		uint32_t delay_usec)
+{
+	if (!delay_usec)
+		return;
+	avr_cycle_timer_register_usec(b->avr, delay_usec,
+		_hd44780_busy_timer, b);
+	if (avr_cycle_timer_status(b->avr, _hd44780_busy_timer, b)) {
+		hd44780_set_private_flag(b, HD44780_PRIV_FLAG_BUSY, 1);
+		avr_raise_irq(b->irq + IRQ_HD44780_BUSY, 1);
+	}
+}
+
+static void
+_hd44780_avr_reset(
+		struct avr_io_t *io)
+{
+	hd44780_t *b = (hd44780_t *)((char *)io - offsetof(hd44780_t, io));
+
+	/* avr_reset() clears the cycle-timer pool, dropping any pending busy
+	 * or deferred E-rising timers. Clear BUSY immediately and resync the
+	 * processed E state to the current pin level. */
+	if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_BUSY)) {
+		hd44780_set_private_flag(b, HD44780_PRIV_FLAG_BUSY, 0);
+		avr_raise_irq(b->irq + IRQ_HD44780_BUSY, 0);
+	}
+	int e_now = !!(b->pinstate & (1 << IRQ_HD44780_E));
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_E, e_now);
+	if (e_now) {
+		/* Treat an E pulse interrupted by MCU reset as aborted rather
+		 * than latching a spurious write when firmware later lowers E. */
+		hd44780_set_private_flag(b, HD44780_PRIV_FLAG_RW, 1);
+	}
 }
 
 static void
@@ -253,34 +289,28 @@ hd44780_process_write(
 			printf("%s command %02x write when still BUSY\n", __FUNCTION__, b->datapins);
 		}
 		hd44780_lock_state(b);
-		if (b->pinstate & (1 << IRQ_HD44780_RS))	// write data
+		if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_RS))	// write data
 			delay = hd44780_write_data(b);
-		else										// write command
+		else													// write command
 			delay = hd44780_write_command(b);
 		hd44780_unlock_state(b);
 	}
 	return delay;
 }
 
+/*
+ * the E pin went high, and it's a read
+ */
 static uint32_t
 hd44780_process_read(
 		hd44780_t *b )
 {
 	uint32_t delay = 0; // uS
 	int four = !hd44780_get_flag(b, HD44780_FLAG_D_L);
-	int comp = four && hd44780_get_private_flag(b, HD44780_PRIV_FLAG_LOWNIBBLE);
-	int done = 0;	// has something on the datapin we want
+	int lownibble = hd44780_get_private_flag(b, HD44780_PRIV_FLAG_LOWNIBBLE);
 
-	if (comp) {
-		// ready the 4 final bits on the 'actual' lcd pins
-		b->readpins <<= 4;
-		done++;
-		b->private_flags ^= (1 << HD44780_PRIV_FLAG_LOWNIBBLE);
-	}
-
-	if (!done) { // new read
-
-		if (b->pinstate & (1 << IRQ_HD44780_RS)) {	// read data
+	if (!(four && lownibble)) { // new read
+		if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_RS)) {	// read data
 			delay = 37;
 			b->readpins = b->vram[b->cursor];
 			hd44780_lock_state(b);
@@ -290,40 +320,37 @@ hd44780_process_read(
 			delay = 0;	// no raising busy when reading busy !
 
 			// low bits are the current cursor
-			b->readpins = b->cursor < 0x80 ? b->cursor : b->cursor-0x80;
+			b->readpins = b->cursor < 0x80 ? b->cursor : b->cursor - 0x80;
 			int busy = hd44780_get_private_flag(b, HD44780_PRIV_FLAG_BUSY);
 			b->readpins |= busy ? 0x80 : 0;
-
-		//	if (busy) printf("Good boy, guy's reading status byte\n");
-			// now that we're read the busy flag, clear it and clear
-			// the timer too
-			hd44780_set_private_flag(b, HD44780_PRIV_FLAG_BUSY, 0);
-			avr_raise_irq(b->irq + IRQ_HD44780_BUSY, 0);
-			avr_cycle_timer_cancel(b->avr, _hd44780_busy_timer, b);
 		}
 		avr_raise_irq(b->irq + IRQ_HD44780_DATA_OUT, b->readpins);
-
-		done++;
-		if (four)
-			b->private_flags |= (1 << HD44780_PRIV_FLAG_LOWNIBBLE); // for next read
 	}
 
 	// now send the prepared output pins to send as IRQs
-	if (done) {
-		avr_raise_irq(b->irq + IRQ_HD44780_ALL, b->readpins >> 4);
-		for (int i = four ? 4 : 0; i < 8; i++)
+	if (four) {
+		hd44780_set_private_flag(b, HD44780_PRIV_FLAG_LOWNIBBLE, !lownibble);
+		int startbit = lownibble ? 0 : 4;
+		int data = (b->readpins >> startbit) & 0xf;
+		avr_raise_irq(b->irq + IRQ_HD44780_ALL, data);
+		for (int i = 0; i < 4; i++)
+			avr_raise_irq(b->irq + IRQ_HD44780_D4 + i, (data >> i) & 1);
+	} else {
+		avr_raise_irq(b->irq + IRQ_HD44780_ALL, (b->readpins >> 4) & 0xf);
+		for (int i = 0; i < 8; i++)
 			avr_raise_irq(b->irq + IRQ_HD44780_D0 + i, (b->readpins >> i) & 1);
 	}
 	return delay;
 }
 
-static avr_cycle_count_t
-_hd44780_process_e_pinchange(
-		struct avr_t * avr,
-        avr_cycle_count_t when, void * param)
+static void
+_hd44780_handle_e_rising(
+		hd44780_t *b)
 {
-	hd44780_t *b = (hd44780_t *) param;
+	if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_E))
+		return;
 
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_E, 1);
 	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_REENTRANT, 1);
 
 #if 0
@@ -334,22 +361,75 @@ _hd44780_process_e_pinchange(
 			hd44780_get_flag(b, HD44780_FLAG_LOWNIBBLE) ? 'L' : 'H',
 			hd44780_get_flag(b, HD44780_FLAG_BUSY) ? 'B' : ' ');
 #endif
-	int delay = 0; // in uS
 
-	if (b->pinstate & (1 << IRQ_HD44780_RW))	// read !?!
-		delay = hd44780_process_read(b);
-	else										// write
-		delay = hd44780_process_write(b);
+	int rs = !!(b->pinstate & (1 << IRQ_HD44780_RS));
+	int rw = !!(b->pinstate & (1 << IRQ_HD44780_RW));
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_RS, rs);
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_RW, rw);
 
-	if (delay) {
-		hd44780_set_private_flag(b, HD44780_PRIV_FLAG_BUSY, 1);
-		avr_raise_irq(b->irq + IRQ_HD44780_BUSY, 1);
-		avr_cycle_timer_register_usec(b->avr, delay,
-			_hd44780_busy_timer, b);
+	if (rw) {
+		uint32_t delay = hd44780_process_read(b);
+		_hd44780_start_busy(b, delay);
 	}
 //	b->oldstate = b->pinstate;
 	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_REENTRANT, 0);
+}
+
+static avr_cycle_count_t
+_hd44780_process_e_rising(
+		struct avr_t * avr,
+        avr_cycle_count_t when, void * param)
+{
+	hd44780_t *b = (hd44780_t *) param;
+
+	if (b->pinstate & (1 << IRQ_HD44780_E))
+		_hd44780_handle_e_rising(b);
 	return 0;
+}
+
+/*
+ * Defer E rising-edge handling until the current port update or callback
+ * returns so simultaneous RS/RW updates (e.g. PB5=E before PB6=RW in a single
+ * PORT write) settle first and bidirectional IRQ_HD44780_ALL readback does not
+ * nest inside an input dispatch.
+ *
+ * When catching up overdue timers, intentional unsigned wraparound places the
+ * callback at head - 1 so it runs ahead of queued timers in the same pass
+ * (drivers must therefore set RS/RW in the same callback as E or earlier, per
+ * datasheet tAS). Note that a single recurring timer catching up multiple ticks
+ * inside sim_cycle_timers.c's inner loop does not yield to the queue between
+ * ticks.
+ */
+static void
+_hd44780_schedule_e_rising(
+		hd44780_t *b)
+{
+	avr_cycle_timer_pool_t *pool = &b->avr->cycle_timers;
+	avr_cycle_count_t delay = 0;
+
+	avr_cycle_timer_cancel(b->avr, _hd44780_process_e_rising, b);
+	if (pool->timer && pool->timer->when <= b->avr->cycle) {
+		avr_cycle_count_t head = pool->timer->when;
+		delay = (head > 0 ? head - 1 : 0) - b->avr->cycle;
+	}
+	avr_cycle_timer_register(b->avr, delay, _hd44780_process_e_rising, b);
+}
+
+static void
+_hd44780_handle_e_falling(
+		hd44780_t *b)
+{
+	if (!hd44780_get_private_flag(b, HD44780_PRIV_FLAG_E))
+		return;
+
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_E, 0);
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_REENTRANT, 1);
+
+	if (!hd44780_get_private_flag(b, HD44780_PRIV_FLAG_RW)) {
+		uint32_t delay = hd44780_process_write(b);
+		_hd44780_start_busy(b, delay);
+	}
+	hd44780_set_private_flag(b, HD44780_PRIV_FLAG_REENTRANT, 0);
 }
 
 static void
@@ -372,24 +452,42 @@ hd44780_pin_changed_hook(
 			// don't decode our own readback as RS/RW/E
 			if (hd44780_get_private_flag(b, HD44780_PRIV_FLAG_REENTRANT))
 				return;
+			// Flush a pending E rising edge before overwriting RS/RW
+			// if this aggregate update drops E.
+			if ((old & (1 << IRQ_HD44780_E)) && !((value >> 5) & 1) &&
+					!hd44780_get_private_flag(b, HD44780_PRIV_FLAG_E)) {
+				avr_cycle_timer_cancel(b->avr, _hd44780_process_e_rising, b);
+				_hd44780_handle_e_rising(b);
+			}
+			// Update data and control lines before E (callers must hold
+			// data valid across the E falling edge per datasheet tH).
 			for (int i = 0; i < 4; i++)
 				hd44780_pin_changed_hook(b->irq + IRQ_HD44780_D4 + i,
-						((value >> i) & 1), param);
-			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_RS, (value >> 4), param);
-			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_E, (value >> 5), param);
-			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_RW, (value >> 6), param);
+						(value >> i) & 1, param);
+			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_RS, (value >> 4) & 1, param);
+			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_RW, (value >> 6) & 1, param);
+			hd44780_pin_changed_hook(b->irq + IRQ_HD44780_E, (value >> 5) & 1, param);
 			return; // job already done!
 		case IRQ_HD44780_D0 ... IRQ_HD44780_D7:
 			// keep tracking these while driving a read back, the
 			// filtered ioport IRQs swallow same-level writes later
 			break;
 	}
-	b->pinstate = (b->pinstate & ~(1 << irq->irq)) | (value << irq->irq);
+	b->pinstate = (b->pinstate & ~(1 << irq->irq)) | ((value & 1) << irq->irq);
 	int eo = old & (1 << IRQ_HD44780_E);
 	int e = b->pinstate & (1 << IRQ_HD44780_E);
-	// on the E pin rising edge, do stuff otherwise just exit
-	if (!eo && e)
-		avr_cycle_timer_register(b->avr, 1, _hd44780_process_e_pinchange, b);
+	if (!eo && e) {
+		_hd44780_schedule_e_rising(b);
+	} else if (eo && !e) {
+		// Flush any pending rising edge (e.g. a 1-cycle pulse spanning a
+		// multi-cycle instruction), then process the falling edge immediately
+		// while write data is still on the bus.
+		if (!hd44780_get_private_flag(b, HD44780_PRIV_FLAG_E)) {
+			avr_cycle_timer_cancel(b->avr, _hd44780_process_e_rising, b);
+			_hd44780_handle_e_rising(b);
+		}
+		_hd44780_handle_e_falling(b);
+	}
 }
 
 static const char * irq_names[IRQ_HD44780_COUNT] = {
@@ -424,11 +522,15 @@ hd44780_init(
 	b->w = width;
 	b->h = height;
 	/*
-	 * Register callbacks on all our IRQs
+	 * Register callbacks on all our IRQs and hook avr_reset()
 	 */
 	b->irq = avr_alloc_irq(&avr->irq_pool, 0, IRQ_HD44780_COUNT, irq_names);
 	for (int i = 0; i < IRQ_HD44780_INPUT_COUNT; i++)
 		avr_irq_register_notify(b->irq + i, hd44780_pin_changed_hook, b);
+
+	b->io.kind = "hd44780";
+	b->io.reset = _hd44780_avr_reset;
+	avr_register_io(avr, &b->io);
 
 	_hd44780_reset_cursor(b);
 	_hd44780_clear_screen(b);
