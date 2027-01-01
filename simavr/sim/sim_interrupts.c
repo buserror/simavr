@@ -74,6 +74,9 @@ avr_register_vector(
 			vector->vector * 256, // base number
 			AVR_INT_IRQ_COUNT, names);
 	table->vector[table->vector_count++] = vector;
+	if (vector->raised.reg && vector->enable.reg &&
+			vector->enable.reg < 0x200)
+		table->flag_enable_reg[vector->enable.reg >> 3] |= 1 << (vector->enable.reg & 7);
 	if (vector->trace)
 		printf("IRQ%d registered (enabled %04x:%d)\n",
 			vector->vector, vector->enable.reg, vector->enable.bit);
@@ -180,6 +183,38 @@ avr_clear_sticky_interrupt(
 	}
 	if (vector->raised.reg)
 		avr_regbit_clear(avr, vector->raised);
+}
+
+void
+avr_interrupt_enable_written(
+		avr_t * avr,
+		uint16_t addr)
+{
+	avr_int_table_p table = &avr->interrupts;
+
+	if (addr >= 0x200 ||
+			!(table->flag_enable_reg[addr >> 3] & (1 << (addr & 7))))
+		return;
+	for (int i = 0; i < table->vector_count; i++) {
+		avr_int_vector_t * vector = table->vector[i];
+
+		if (vector->enable.reg != addr ||
+				vector->pending)
+			continue;
+		if (!avr_regbit_get(avr, vector->enable) ||
+				!avr_regbit_get(avr, vector->raised))
+			continue;
+		/* The flag was raised while the interrupt was masked, or the
+		 * vector left the fifo while masked: it is pending now, as on
+		 * the chip.
+		 */
+		vector->pending = 1;
+		avr_int_pending_write(&table->pending, vector);
+		if (avr->sreg[S_I] && avr->interrupt_state == 0)
+			avr->interrupt_state = 1;
+		if (avr->state == cpu_Sleeping)
+			avr->state = cpu_Running;
+	}
 }
 
 void

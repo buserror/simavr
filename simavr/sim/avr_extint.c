@@ -193,6 +193,40 @@ static void avr_extint_irq_notify(struct avr_irq_t * irq, uint32_t value, void *
 	}
 }
 
+/*
+ * Write to EIFR (GIFR): writing 1 clears the flag, writing 0 leaves it.
+ */
+static void
+avr_extint_flag_write(
+		struct avr_t * avr,
+		avr_io_addr_t addr,
+		uint8_t v,
+		void * param)
+{
+	avr_extint_t * p = (avr_extint_t *)param;
+
+	for (int i = 0; i < EXTINT_COUNT; i++) {
+		avr_int_vector_t * vector = &p->eint[i].vector;
+
+		if (p->eint[i].port_ioctl && vector->raised.reg == addr &&
+				avr_regbit_from_value(avr, vector->raised, v))
+			avr_clear_interrupt(avr, vector);
+	}
+}
+
+/* SBI/CBI on the flag register: only the addressed bit is written. */
+static int
+avr_extint_flag_bit_write(
+		struct avr_t * avr,
+		uint8_t bit,
+		uint8_t v,
+		void * param)
+{
+	if (v)
+		avr_clear_interrupt(avr, (avr_int_vector_t *)param);
+	return 1;
+}
+
 static void avr_extint_reset(avr_io_t * port)
 {
 	avr_extint_t * p = (avr_extint_t *)port;
@@ -234,9 +268,19 @@ void avr_extint_init(avr_t * avr, avr_extint_t * p)
 
 	avr_register_io(avr, &p->io);
 	for (int i = 0; i < EXTINT_COUNT; i++) {
+		avr_regbit_t raised = p->eint[i].vector.raised;
+
 		if (!p->eint[i].port_ioctl)
 			break;
 		avr_register_vector(avr, &p->eint[i].vector);
+		if (!raised.reg)
+			continue;
+		// EIFR is write-one-to-clear, and SBI/CBI only write their own bit
+		if (raised.reg < 64)
+			avr_register_single_io_bit_write(avr, raised.reg, raised.bit,
+					avr_extint_flag_bit_write, &p->eint[i].vector);
+		if (i == 0 || raised.reg != p->eint[0].vector.raised.reg)
+			avr_register_io_write(avr, raised.reg, avr_extint_flag_write, p);
 	}
 	// allocate this module's IRQ
 
