@@ -64,7 +64,7 @@ avr_adc_convert(struct avr_t * avr, avr_cycle_count_t when, void * param)
 	// optional shift left/right
 	uint8_t shift = p->current_extras.adjust ? 6 : 0; // shift LEFT
 
-	int32_t reg = 0, clipped = 0;
+	int32_t reg = 0, clipped;
 	switch (mux.kind) {
 		case ADC_MUX_SINGLE:
 			reg = p->adc_values[mux.src];
@@ -118,33 +118,34 @@ avr_adc_convert(struct avr_t * avr, avr_cycle_count_t when, void * param)
 //			mux.kind, mux.diff, mux.src,
 //			reg, refi, ref, vref);
 
-        if (mux.kind == ADC_MUX_DIFF) {
-                if (p->current_extras.negate)
-                        reg = -reg;
-                if (p->current_extras.bipolar) {
-                        reg = (reg * (int32_t)0x1ff) / vref; // scale to 9 bits
-                        if (reg > (int32_t)0x1ff) {
-                                clipped = 0x1ff;
-                        } else if (reg < -(int32_t)0x1ff) {
-                                clipped = 0x200;
-                        }
-                } else {
-                        reg = (reg * (int32_t)0x3ff) / vref; // scale to 10 bit
-                        if (reg < 0 || reg > (int32_t)0x3ff)
-                                clipped = 0x1ff;
-                }
-        } else {
-            reg = (reg * (int32_t)0x3ff) / vref;	// scale to 10 bits
-            if (reg < 0 || reg > (int32_t)0x3ff)
-                clipped = 0x3ff;
-        }
-//	printf("ADC to 9/10 bits 0x%x %d\n", reg, reg);
-	if (clipped) {
-		AVR_LOG(avr, LOG_WARNING,
-                        "ADC: channel %d clipped %u/%u VREF %d\n",
-                        p->current_muxi, reg, clipped, vref);
-		reg = clipped;
+	/* The reference voltage is divided into 1024 steps, or 512 steps on
+	 * each side of zero for a bipolar conversion. Exactly the reference
+	 * voltage is one step above the highest result.
+	 */
+
+	int32_t steps = 0x400, min = 0;
+
+	if (mux.kind == ADC_MUX_DIFF) {
+		if (p->current_extras.negate)
+			reg = -reg;
+		if (p->current_extras.bipolar) {
+			steps = 0x200;
+			min = -steps;
+		}
 	}
+	reg = (reg * steps) / vref;
+//	printf("ADC to 9/10 bits 0x%x %d\n", reg, reg);
+	clipped = reg;
+	if (clipped < min)
+		clipped = min;
+	else if (clipped >= steps)
+		clipped = steps - 1;
+	if (reg < min || reg > steps) {
+		AVR_LOG(avr, LOG_WARNING,
+                        "ADC: channel %d clipped %d/%d VREF %d\n",
+                        p->current_muxi, reg, clipped, vref);
+	}
+	reg = clipped;
         reg &= 0x3ff;
 	reg <<= shift;
 //	printf("ADC to 9/10 bits %x shifted %d\n", reg, shift);
@@ -310,8 +311,9 @@ avr_adc_write_adcsra(
 		div *= (p->first ? 14 : 2);	// first conversion is longer
                 p->current_prescale = div;
                 avr_cycle_timer_register(avr, div, avr_adc_convert, p);
+                // Without a BIN bit, differential results are always bipolar.
                 p->current_extras.bipolar =
-                        p->bin.reg && avr_regbit_get(avr, p->bin);
+                        !p->bin.reg || avr_regbit_get(avr, p->bin);
                 p->current_extras.negate =
                         p->ipr.reg && avr_regbit_get(avr, p->ipr);
                 p->current_extras.adjust = avr_regbit_get(avr, p->adlar);

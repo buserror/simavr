@@ -5,7 +5,7 @@ int main(int argc, char **argv) {
 		"Read 8 ADC channels to test interrupts\r\n"
 		"All done. Now reading the 1.1V value in polling mode\r\n"
 		"Read ADC value 0155 = 1098 mvolts -- ought to be 1098\r\n"
-		"Read ADC value 0x1ff -- ought to be 0x1ff\r\n";
+		"Read ADC value 0x200 -- ought to be 0x200\r\n";
 	avr_t             *avr;
 
 	tests_init(argc, argv);

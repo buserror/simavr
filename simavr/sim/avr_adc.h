@@ -125,7 +125,7 @@ typedef struct avr_adc_t {
 	avr_regbit_t	adts[4];	// Timing Source
 	avr_adts_type	adts_op[16];    // ADTS type
 	uint8_t		adts_mode;      // the extracted ADTS mode
-	avr_regbit_t 	bin;		// Bipolar Input Mode (tinyx5 have it)
+	avr_regbit_t 	bin;		// Bipolar Input Mode (tinyx4/x5 have it)
 	avr_regbit_t 	ipr;		// Input Polarity Reversal (tinyx5 have it)
 
 	// use ADIF and ADIE bits
