@@ -241,7 +241,7 @@ void avr_core_watch_write(avr_t *avr, uint16_t addr, uint8_t v)
 				addr, wrapped_addr, ramstart, avr->ramend);
 		addr = wrapped_addr;
 	}
-#if AVR_STACK_WATCH
+#if CONFIG_SIMAVR_TRACE && AVR_STACK_WATCH
 	/*
 	 * this checks that the current "function" is not doctoring the stack frame that is located
 	 * higher on the stack than it should be. It's a sign of code that has overrun it's stack
@@ -489,13 +489,20 @@ static void _avr_invalid_opcode(avr_t * avr)
 	}
 	avr->pc += 2;	// Step over.
 #if CONFIG_SIMAVR_TRACE
-	printf("%s*** %04x: %-25s Invalid Opcode SP=%04x O=%04x%s\n",
-                simavr_font.red,
-                avr->pc,
-                avr->trace_data->codeline[avr->pc>>1],
-                _avr_sp_get(avr),
-                _avr_flash_read16le(avr, avr->pc),
-                simavr_font.normal);
+	{
+		avr_flashaddr_t pc = avr->pc >> 1;
+		const char * sym = (avr->trace_data->codeline &&
+			pc < avr->trace_data->codeline_size &&
+			avr->trace_data->codeline[pc]) ?
+			avr->trace_data->codeline[pc] : "unknown";
+		printf("%s*** %04x: %-25s Invalid Opcode SP=%04x O=%04x%s\n",
+			simavr_font.red,
+			avr->pc,
+			sym,
+			_avr_sp_get(avr),
+			_avr_flash_read16le(avr, avr->pc),
+			simavr_font.normal);
+	}
 #else
 	AVR_LOG(avr, LOG_ERROR, "%sCORE: *** %04x: Invalid Opcode SP=%04x O=%04x%s\n",
 			simavr_font.red, avr->pc, _avr_sp_get(avr), _avr_flash_read16le(avr, avr->pc), simavr_font.normal);
@@ -618,6 +625,12 @@ void avr_dump_state(avr_t * avr)
 	avr->trace_data->old[avr->trace_data->old_pci].sp = _avr_sp_get(avr);\
 	avr->trace_data->old_pci = (avr->trace_data->old_pci + 1) & (OLD_PC_SIZE-1);\
 
+#define TRACE_BOOT_HANDOFF()\
+	do {\
+		if (new_pc == 0 && avr->boot_start && avr->pc >= avr->boot_start)\
+			avr->trace_data->boot_handoff = 1;\
+	} while (0)
+
 #if AVR_STACK_WATCH
 #define STACK_FRAME_PUSH()\
 	avr->trace_data->stack_frame[avr->trace_data->stack_frame_index].pc = avr->pc;\
@@ -633,6 +646,7 @@ void avr_dump_state(avr_t * avr)
 #else /* CONFIG_SIMAVR_TRACE */
 
 #define TRACE_JUMP()
+#define TRACE_BOOT_HANDOFF() do {} while (0)
 #define STACK_FRAME_PUSH()
 #define STACK_FRAME_POP()
 
@@ -774,15 +788,21 @@ avr_flashaddr_t avr_run_one(avr_t * avr)
 run_one_again:
 #if CONFIG_SIMAVR_TRACE
 	/*
-	 * this traces spurious reset or bad jumps
+	 * this traces spurious reset or bad jumps; allow a bootloader
+	 * handing off execution to the application at PC 0
 	 */
-	if ((avr->pc == 0 && avr->cycle > 0) || avr->pc >= avr->codeend ||
-		_avr_sp_get(avr) > avr->ramend) {
-//		avr->trace = 1;
-		STATE("RESET\n");
-//		printf("Bad: %d %d %d %x\n", (avr->pc == 0 && avr->cycle > 0),
-//		avr->pc >= avr->codeend, _avr_sp_get(avr) > avr->ramend, avr->pc);
-		crash(avr);
+	{
+		int boot_handoff = avr->trace_data->boot_handoff;
+		avr->trace_data->boot_handoff = 0;
+		if ((avr->pc == 0 && avr->cycle > 0 && !boot_handoff) ||
+			avr->pc >= avr->codeend ||
+			_avr_sp_get(avr) > avr->ramend) {
+//			avr->trace = 1;
+			STATE("RESET\n");
+//			printf("Bad: %d %d %d %x\n", (avr->pc == 0 && avr->cycle > 0),
+//			avr->pc >= avr->codeend, _avr_sp_get(avr) > avr->ramend, avr->pc);
+			crash(avr);
+		}
 	}
 	avr->trace_data->touched[0] = avr->trace_data->touched[1] =
 		avr->trace_data->touched[2] = 0;
@@ -1135,16 +1155,29 @@ run_one_again:
 					new_pc = z << 1;
 					cycle++;
 					TRACE_JUMP();
+					if (!(e && !avr->eind))
+						TRACE_BOOT_HANDOFF();
 				}	break;
 				case 0x9518: 	// RETI -- Return from Interrupt -- 1001 0101 0001 1000
-					avr_sreg_set(avr, S_I, 1);
-					avr_interrupt_reti(avr);
-					FALLTHROUGH
 				case 0x9508: {	// RET -- Return -- 1001 0101 0000 1000
+					int is_reti = (opcode & 0x10) != 0;
+					T(int from_irq = is_reti && avr->interrupts.running_ptr > 0;)
+					if (is_reti) {
+						avr_sreg_set(avr, S_I, 1);
+						avr_interrupt_reti(avr);
+					}
 					new_pc = _avr_pop_addr(avr);
 					cycle += 1 + avr->address_size;
-					STATE("ret%s\n", opcode & 0x10 ? "i" : "");
+					STATE("ret%s\n", is_reti ? "i" : "");
 					TRACE_JUMP();
+#if CONFIG_SIMAVR_TRACE
+					if (from_irq) {
+						if (new_pc != 0)
+							avr->trace_data->boot_handoff = 0;
+					} else {
+						TRACE_BOOT_HANDOFF();
+					}
+#endif
 					STACK_FRAME_POP();
 				}	break;
 				case 0x95c8: {	// LPM -- Load Program Memory R0 <- (Z) -- 1001 0101 1100 1000
@@ -1422,6 +1455,7 @@ run_one_again:
 							new_pc = a << 1;
 							cycle += 2;
 							TRACE_JUMP();
+							TRACE_BOOT_HANDOFF();
 						}	break;
 						case 0x940e:
 						case 0x940f: {	// CALL -- Long Call to sub, 32 bits -- 1001 010a aaaa 111a
@@ -1433,6 +1467,7 @@ run_one_again:
 							cycle += 1 + _avr_push_addr(avr, new_pc);
 							new_pc = a << 1;
 							TRACE_JUMP();
+							TRACE_BOOT_HANDOFF();
 							STACK_FRAME_PUSH();
 						}	break;
 
@@ -1562,6 +1597,7 @@ run_one_again:
 			new_pc = (new_pc + o) % (avr->flashend+1);
 			cycle++;
 			TRACE_JUMP();
+			TRACE_BOOT_HANDOFF();
 		}	break;
 
 		case 0xd000: {	// RCALL -- 1101 kkkk kkkk kkkk
@@ -1569,6 +1605,7 @@ run_one_again:
 			STATE("rcall .%d [%04x]\n", o >> 1, new_pc + o);
 			cycle += _avr_push_addr(avr, new_pc);
 			new_pc = (new_pc + o) % (avr->flashend+1);
+			TRACE_BOOT_HANDOFF();
 			// 'rcall .1' is used as a cheap "push 16 bits of room on the stack"
 			if (o != 0) {
 				TRACE_JUMP();
