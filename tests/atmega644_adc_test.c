@@ -104,7 +104,7 @@ int main(void)
 	while (ADCSRA & (1 << ADSC))
 		;
 	v = ADCL | (ADCH << 8);
-	printf("Read ADC value %#04x -- ought to be 0x1ff\n", v);
+	printf("Read ADC value %#04x -- ought to be 0x200\n", v);
 
 	ADCSRA &= ~(1 << ADEN);	// disable ADC...
 

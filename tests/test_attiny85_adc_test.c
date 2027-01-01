@@ -29,6 +29,10 @@ static uint32_t volts[] = {
                            2215, // 2.56V ref, ADC0/1 diff, signed
                            700,  // 1.10V ref, ADC2/3 diff, signed -ve overflow
                            2222, // AREF (3V)  ADC3
+                           4000, // 1.10V ref, ADC0/1 diff X20, overflow
+                           5000, // 2.56V ref, ADC0/1 diff, negative
+                           500,  // 1.10V ref, ADC2
+                           250,  // 1.10V ref, ADC3
 };
 
 static unsigned int index;
@@ -72,15 +76,17 @@ static void conversion(struct avr_irq_t *irq, uint32_t value, void *param)
 }
 
 int main(int argc, char **argv) {
-	static const char *expected = "ADC 512 920 1023 0"
-                                           " 0 22912 39 585"
-                                           " 260 1 1003 759"
-                                           " 511 156 512 757\r\n"
-                                           " 757 757"
-                                           " 512 920 1023 0"
-                                           " 0 22912 39 585"
-                                           " 260 1 1003 759"
-                                           " 511 156 512 757";
+	static const char *expected = "ADC 513 921 1023 0"
+                                           " 0 22976 40 584"
+                                           " 260 1 1002 760"
+                                           " 511 157 512 758"
+                                           " 1023 0 465 232\r\n"
+                                           " 232 232"
+                                           " 513 921 1023 0"
+                                           " 0 22976 40 584"
+                                           " 260 1 1002 760"
+                                           " 511 157 512 758"
+                                           " 1023 0 465 232";
 	avr_t             *avr;
 
 	tests_init(argc, argv);
